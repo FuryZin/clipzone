@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClipZone</title>
+<style>
+:root{--bg:#0a0a0b;--card:#111113;--line:#232327;--text:#ededef;--muted:#8f8f98;--accent:#7c5cff}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--text);font:14px/1.5 Inter,system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 24px;border-bottom:1px solid var(--line)}
+.logo{font-weight:700;font-size:16px;cursor:pointer;background:none;border:0}
+.logo span{color:var(--accent)}
+main{max-width:1040px;margin:0 auto;padding:28px 20px;display:grid;gap:20px}
+h1{font-size:22px;letter-spacing:-.02em;overflow-wrap:anywhere}
+h2{font-size:15px}
+.muted{color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;display:grid;gap:10px;min-width:0;align-content:start}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr));gap:14px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.between{justify-content:space-between}
+.btn{border:1px solid var(--line);background:#18181b;border-radius:7px;padding:7px 14px;cursor:pointer;text-decoration:none;color:var(--text)}
+.btn:hover{border-color:#44444c}
+.btn.primary{background:var(--accent);border-color:var(--accent)}
+.btn:disabled{opacity:.5}
+input,select{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:9px;margin-top:4px}
+input[type=checkbox]{width:auto;margin-right:6px}
+label{color:var(--muted)}
+.drop{border-style:dashed;text-align:center;cursor:pointer;padding:32px}
+.drop.over{border-color:var(--accent)}
+progress{width:100%;height:6px;accent-color:var(--accent)}
+video{width:100%;max-height:60vh;background:#000;border-radius:8px}
+.error{color:#ff8a8a}
+#auth{max-width:360px;margin:12vh auto;padding:0 16px}
+</style>
+</head>
+<body>
+<form id="auth" class="card" hidden>
+  <h1>ClipZone</h1>
+  <label>Usuário ou e-mail<input id="user" autocomplete="username" required></label>
+  <label>Senha<input id="pass" type="password" autocomplete="current-password" required></label>
+  <label id="codeRow" hidden>Código de convite<input id="code"></label>
+  <button class="btn primary" id="authBtn">Entrar</button>
+  <p class="error" id="authMsg"></p>
+  <button type="button" class="btn" id="mode">Criar conta</button>
+</form>
+<div id="app" hidden>
+  <header><button class="logo" id="home">Clip<span>Zone</span></button><button class="btn" id="logout">Sair</button></header>
+  <main id="main"></main>
+</div>
+<input type="file" id="file" accept="video/*,.mkv" hidden>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const time = s => { s = Math.floor(s); const h = Math.floor(s / 3600); return (h ? h + ':' : '') + String(Math.floor(s / 60) % 60).padStart(h ? 2 : 1, '0') + ':' + String(s % 60).padStart(2, '0'); };
+const busy = x => x.status === 'queued' || x.status === 'processing';
+let info = {}, registering = false, timer, screen = 0, uploading = false;
+
+async function api(url, data) {
+  const res = await fetch('/api/' + url, data && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || 'Erro no servidor.');
+  return out;
+}
+async function start() {
+  info = await api('me');
+  $('#auth').hidden = !!info.user;
+  $('#app').hidden = !info.user;
+  if (info.user) dashboard();
+}
+$('#mode').onclick = () => {
+  registering = !registering;
+  $('#authBtn').textContent = registering ? 'Criar conta' : 'Entrar';
+  $('#mode').textContent = registering ? 'Já tenho conta' : 'Criar conta';
+  $('#codeRow').hidden = !(registering && info.invite);
+};
+$('#auth').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api(registering ? 'register' : 'login', { username: $('#user').value, password: $('#pass').value, code: $('#code').value });
+    $('#authMsg').textContent = ''; $('#pass').value = '';
+    start();
+  } catch (err) { $('#authMsg').textContent = err.message; }
+};
+$('#logout').onclick = async () => { await api('logout', {}); location.reload(); };
+$('#home').onclick = () => { if (!uploading) dashboard(); };
+
+function upload(file) {
+  if (!file || uploading) return;
+  uploading = true;
+  const status = $('#up');
+  const x = new XMLHttpRequest();
+  x.open('POST', '/api/upload?name=' + encodeURIComponent(file.name));
+  x.setRequestHeader('Content-Type', 'application/octet-stream');
+  x.upload.onprogress = e => status.innerHTML = `Enviando… ${Math.round(100 * e.loaded / e.total)}%<progress max="${e.total}" value="${e.loaded}"></progress>`;
+  x.onload = () => {
+    uploading = false;
+    let out = {}; try { out = JSON.parse(x.responseText); } catch {}
+    if (x.status === 201) openProject(out.id); else status.innerHTML = `<span class="error">${esc(out.error || 'Falha no envio.')}</span>`;
+  };
+  x.onerror = () => { uploading = false; status.innerHTML = '<span class="error">A conexão caiu durante o envio.</span>'; };
+  x.send(file);
+}
+$('#file').onchange = e => { upload(e.target.files[0]); e.target.value = ''; };
+window.onbeforeunload = () => uploading ? true : undefined;
+
+const statusText = p => p.status === 'done' ? `${p.moments.length} momentos` : p.status === 'error' ? 'Falhou' : `${p.step} ${Math.round(p.progress * 100)}%`;
+
+async function dashboard() {
+  clearTimeout(timer);
+  const id = ++screen;
+  $('#main').innerHTML = `<h1>Projetos</h1>
+    <div class="card drop" id="drop"><h2>Enviar live ou vídeo longo</h2><p class="muted">Arraste aqui ou clique. MP4, MOV, MKV ou WEBM.</p><div id="up"></div></div>
+    ${info.ranking ? '' : `<p class="muted">⚠️ IA ${info.transcription ? 'de escolha de momentos' : ''} não configurada: os momentos são escolhidos só pelo volume do áudio${info.transcription ? '' : ' e não há legendas'}.</p>`}
+    <div class="grid" id="list"><p class="muted">Carregando…</p></div>`;
+  const drop = $('#drop');
+  drop.onclick = () => $('#file').click();
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); upload(e.dataTransfer.files[0]); };
+  const refresh = async () => {
+    const projects = await api('projects').catch(() => null);
+    if (id !== screen) return;
+    if (projects) $('#list').innerHTML = projects.map(p => `<button class="card btn" style="text-align:left" data-id="${p.id}"><h2 style="overflow-wrap:anywhere">${esc(p.name)}</h2><span class="muted">${time(p.duration)} · ${esc(statusText(p))}</span></button>`).join('') || '<p class="muted">Nenhum projeto ainda.</p>';
+    document.querySelectorAll('[data-id]').forEach(b => b.onclick = () => openProject(b.dataset.id));
+    timer = setTimeout(refresh, 3000);
+  };
+  refresh();
+}
+
+async function openProject(pid) {
+  clearTimeout(timer);
+  const id = ++screen;
+  let project = await api('projects/' + pid), shown = '';
+  if (id !== screen) return;
+  const base = '/api/projects/' + pid;
+  $('#main').innerHTML = `<div class="row between"><h1>${esc(project.name)}</h1><div class="row"><button class="btn" id="again">Analisar de novo</button><button class="btn" id="del">Excluir</button></div></div>
+    <div id="state"></div><div class="grid" id="moments"></div><button class="btn" id="more" hidden>Ver outros momentos</button>
+    <div class="card"><h2>Editar clip</h2><video id="video" src="${base}/video" controls preload="metadata"></video>
+      <div class="grid">
+        <label>Início (segundos)<input type="number" id="start" min="0" step="0.1" value="0"></label>
+        <label>Fim (segundos)<input type="number" id="end" min="1" step="0.1" value="${Math.min(30, project.duration).toFixed(1)}"></label>
+        <label>Formato<select id="format"><option>9:16</option><option>1:1</option><option>16:9</option></select></label>
+        <label>Enquadramento<select id="fit"><option value="crop">Cortar pelo centro</option><option value="blur">Vídeo inteiro com fundo desfocado</option></select></label>
+      </div>
+      <label id="capRow"><input type="checkbox" id="captions" checked>Legendas sincronizadas</label>
+      <div class="row"><button class="btn" id="markA">Marcar início aqui</button><button class="btn" id="markB">Marcar fim aqui</button><button class="btn" id="preview">Ver trecho</button><button class="btn primary" id="export">Exportar MP4</button></div>
+      <p class="error" id="msg"></p></div>
+    <h2>Clips exportados</h2><div class="grid" id="clips"></div>`;
+  const video = $('#video');
+  let stopAt = null, all = false;
+  video.ontimeupdate = () => { if (stopAt !== null && video.currentTime >= stopAt) { video.pause(); stopAt = null; } };
+  const play = (a, b) => { video.currentTime = a; stopAt = b; video.play().catch(() => {}); };
+  const exportClip = async (a, b) => {
+    $('#msg').textContent = '';
+    try {
+      await api(`projects/${pid}/clips`, { start: a, end: b, format: $('#format').value, fit: $('#fit').value, captions: $('#captions').checked });
+      refresh();
+    } catch (err) { $('#msg').textContent = err.message; }
+  };
+  const select = m => { $('#start').value = m.start.toFixed(1); $('#end').value = m.end.toFixed(1); video.scrollIntoView({ behavior: 'smooth', block: 'center' }); play(m.start, m.end); };
+  $('#markA').onclick = () => $('#start').value = video.currentTime.toFixed(1);
+  $('#markB').onclick = () => $('#end').value = video.currentTime.toFixed(1);
+  $('#preview').onclick = () => play(+$('#start').value, +$('#end').value);
+  $('#export').onclick = () => exportClip(+$('#start').value, +$('#end').value);
+  $('#more').onclick = () => { all = true; shown = ''; draw(); };
+  $('#again').onclick = async () => { try { await api(`projects/${pid}/analyze`, {}); refresh(); } catch (err) { $('#msg').textContent = err.message; } };
+  $('#del').onclick = async () => {
+    if (!confirm('Excluir o projeto, o vídeo e os clips?')) return;
+    try { await api(`projects/${pid}/delete`, {}); dashboard(); } catch (err) { $('#msg').textContent = err.message; }
+  };
+
+  function draw() {
+    $('#state').innerHTML = busy(project) ? `<div class="card"><span>${esc(project.step)}…</span><progress value="${project.progress}"></progress></div>`
+      : project.status === 'error' ? `<p class="error">${esc(project.error)}</p>`
+      : `<p class="muted">${project.method === 'ia' ? 'Ranking feito por IA. A pontuação é uma estimativa, não garantia de viralização.' : 'Trechos escolhidos pelo volume do áudio.'}${project.moments.length ? '' : ' Nenhum momento encontrado.'}</p>`;
+    $('#capRow').hidden = !project.hasCaptions;
+    const key = JSON.stringify(project.moments);
+    if (key !== shown) {
+      shown = key;
+      $('#moments').innerHTML = project.moments.slice(0, all ? 99 : 3).map((m, i) => `<div class="card">
+        <div class="row between"><strong>#${i + 1}</strong><span class="muted">${time(m.start)} · ${Math.round(m.end - m.start)}s${m.score === null ? '' : ` · ${m.score}/100`}</span></div>
+        <video src="${base}/video#t=${m.start},${m.end}" controls preload="metadata"></video>
+        <h2>${esc(m.title)}</h2><p class="muted">${esc(m.reason)}</p>
+        ${m.description ? `<p>${esc(m.description)}</p>` : ''}${m.platforms.length ? `<p class="muted">Sugestão: ${esc(m.platforms.join(', '))}</p>` : ''}
+        <div class="row"><button class="btn" data-edit="${i}">Editar</button><button class="btn primary" data-exp="${i}">Exportar</button></div></div>`).join('');
+      $('#more').hidden = all || project.moments.length <= 3;
+      document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => select(project.moments[b.dataset.edit]));
+      document.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => exportClip(project.moments[b.dataset.exp].start, project.moments[b.dataset.exp].end));
+    }
+    $('#clips').innerHTML = project.clips.map(c => `<div class="card"><span>${time(c.start)} – ${time(c.end)} · ${c.format}</span>
+      ${c.status === 'done' ? `<a class="btn primary" href="${base}/clips/${c.id}">Baixar MP4</a>` : c.status === 'error' ? `<span class="error">${esc(c.error)}</span>` : `<span class="muted">${c.status === 'queued' ? 'Na fila' : 'Renderizando'}</span><progress value="${c.progress}"></progress>`}</div>`).join('') || '<p class="muted">Nenhum clip ainda.</p>';
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    const next = await api('projects/' + pid).catch(() => null);
+    if (id !== screen) return;
+    if (next) project = next;
+    draw();
+    if (busy(project) || project.clips.some(busy)) timer = setTimeout(refresh, 1500);
+  }
+  draw();
+  refresh();
+}
+start().catch(() => { $('#auth').hidden = false; $('#authMsg').textContent = 'Servidor fora do ar.'; });
+</script>
+</body>
+</html>
